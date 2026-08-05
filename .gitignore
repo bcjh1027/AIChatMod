@@ -1,0 +1,38 @@
+# eclipse
+bin
+*.launch
+.settings
+.metadata
+.classpath
+.project
+
+# idea
+out
+*.ipr
+*.iws
+*.iml
+.idea
+
+# gradle
+build
+.gradle
+
+# other
+eclipse
+run
+
+# Files from Forge MDK
+forge*changelog.txt
+
+# local JDK
+jdk
+jdk17
+
+# logs
+*.log
+
+# 真实配置/存档/日志一律不入库（密钥在 config/aichat.json 里，绝不提交）
+config/
+world/
+saves/
+logs/
