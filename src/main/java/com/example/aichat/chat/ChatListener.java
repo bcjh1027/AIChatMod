@@ -3,6 +3,7 @@ package com.example.aichat.chat;
 import com.example.aichat.config.ModConfig;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraftforge.event.ServerChatEvent;
+import net.minecraftforge.event.CommandEvent;
 import net.minecraftforge.event.server.ServerStartingEvent;
 import net.minecraftforge.event.server.ServerStoppingEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
@@ -23,6 +24,12 @@ public class ChatListener {
     @SubscribeEvent
     public void onServerStopping(ServerStoppingEvent event) {
         ChatManager.saveState(event.getServer());
+    }
+
+    /** 任何指令被执行都记录到指令日志（含玩家手动敲的 /clear 等），供 AI 用 read_log 排查。 */
+    @SubscribeEvent
+    public void onCommand(CommandEvent event) {
+        ChatManager.logCommand(event);
     }
 
     @SubscribeEvent

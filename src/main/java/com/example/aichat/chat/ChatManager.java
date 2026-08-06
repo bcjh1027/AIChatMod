@@ -18,6 +18,7 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
+import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
@@ -39,10 +40,17 @@ import net.minecraft.world.level.chunk.ChunkStatus;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraftforge.fml.ModList;
+import net.minecraftforge.event.CommandEvent;
+import net.minecraftforge.fml.loading.FMLPaths;
 
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -208,7 +216,8 @@ public class ChatManager {
                            + "拿不准搜到的图/玩家给的图对不对时，先看一眼再决定。")
                 + ((config.qwenApiKey == null || config.qwenApiKey.isBlank())
                     && (config.visionApiKey == null || config.visionApiKey.isBlank())
-                    ? "" : "\n\n【生图】你可以调用 generate_image 生成图片：默认用免费智谱 CogView-3-Flash（不花钱），免费失败不会自动改用付费模型；只有玩家明确说“用千问/用付费的”时，才带 use_paid=true 调千问 qwen-image-2.0（每张约 0.2 元）。生成后自动转成像素画铺进世界。");
+                    ? "" : "\n\n【生图】你可以调用 generate_image 生成图片：默认用免费智谱 CogView-3-Flash（不花钱），免费失败不会自动改用付费模型；只有玩家明确说“用千问/用付费的”时，才带 use_paid=true 调千问 qwen-image-2.0（每张约 0.2 元）。生成后自动转成像素画铺进世界。")
+                + "\n\n【日志查询】你可以调用 read_log 工具读取指令日志（记录所有玩家/AI 执行过的指令，含 /clear，谁在什么时候敲了什么一目了然）或游戏日志尾部，用于排查“谁干了什么”；玩家问谁清了背包/删了东西时先查它。";
         List<ChatMessage> messages = new ArrayList<>();
         messages.add(new ChatMessage("system", system));
         Deque<ChatMessage> memory = memories.computeIfAbsent(player.getUUID(), k -> new ArrayDeque<>());
@@ -305,6 +314,11 @@ public class ChatManager {
                                 @Override
                                 public String lookupRecipe(String item) {
                                     return runLookupRecipe(player, item);
+                                }
+
+                                @Override
+                                public String readLog(String source, String pattern, int lines) {
+                                    return runReadLog(player, source, pattern, lines);
                                 }
                             },
                             new ChatProgress() {
@@ -591,6 +605,103 @@ public class ChatManager {
                 AIChatMod.LOGGER.error("保存 aichat 持久化状态失败", e);
             }
         }
+    }
+
+    /** 指令日志路径：world/data/aichat/commands.log（记录所有玩家/AI 执行的指令，含 /clear）。 */
+    private static Path commandLogPath(MinecraftServer server) {
+        return statePath(server).getParent().resolve("commands.log");
+    }
+
+    /** Forge CommandEvent：任何指令被执行都会到这里（玩家手动敲的和 AI 执行的都算）。 */
+    public static void logCommand(CommandEvent event) {
+        try {
+            var parse = event.getParseResults();
+            CommandSourceStack source = parse.getContext().getSource();
+            MinecraftServer server = source.getServer();
+            if (server == null) {
+                return;
+            }
+            String executor;
+            if (source.getEntity() instanceof ServerPlayer p) {
+                executor = p.getGameProfile().getName();
+            } else {
+                executor = source.getTextName();
+            }
+            String input = parse.getReader().getString();
+            if (input == null || input.isBlank()) {
+                return;
+            }
+            appendCommandLog(server, executor, input);
+        } catch (Exception ignored) {
+            // 记录失败不影响游戏
+        }
+    }
+
+    private static void appendCommandLog(MinecraftServer server, String executor, String command) {
+        synchronized (STATE_LOCK) {
+            try {
+                Path p = commandLogPath(server);
+                Files.createDirectories(p.getParent());
+                if (Files.exists(p) && Files.size(p) > 2 * 1024 * 1024) {
+                    Files.move(p, p.getParent().resolve("commands.old.log"), StandardCopyOption.REPLACE_EXISTING);
+                }
+                String line = "[" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))
+                        + "] " + executor + " > " + command + System.lineSeparator();
+                Files.writeString(p, line, StandardCharsets.UTF_8,
+                        StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+            } catch (Exception e) {
+                AIChatMod.LOGGER.error("写入指令日志失败", e);
+            }
+        }
+    }
+
+    /** 供 DeepSeek 的 read_log 工具调用：读指令日志（默认）或游戏日志尾部，按关键词过滤。 */
+    private String runReadLog(ServerPlayer player, String source, String pattern, int lines) {
+        MinecraftServer server = player == null ? null : player.getServer();
+        if (server == null) {
+            return "服务器不可用，无法读取日志";
+        }
+        int n = Math.max(1, Math.min(lines <= 0 ? 50 : lines, 200));
+        String src = (source == null || source.isBlank()) ? "commands" : source.trim().toLowerCase(Locale.ROOT);
+        Path p = "game".equals(src)
+                ? FMLPaths.GAMEDIR.get().resolve("logs").resolve("latest.log")
+                : commandLogPath(server);
+        if (!Files.exists(p)) {
+            return "日志文件不存在：" + p;
+        }
+        try {
+            byte[] bytes = Files.readAllBytes(p);
+            String text = decodeLog(bytes);
+            String[] ls = text.split("\\r?\\n");
+            String pat = pattern == null ? "" : pattern.trim().toLowerCase(Locale.ROOT);
+            List<String> out = new ArrayList<>();
+            for (int i = Math.max(0, ls.length - 500); i < ls.length; i++) {
+                if (pat.isEmpty() || ls[i].toLowerCase(Locale.ROOT).contains(pat)) {
+                    out.add(ls[i]);
+                }
+            }
+            int from = Math.max(0, out.size() - n);
+            StringBuilder sb = new StringBuilder();
+            for (int i = from; i < out.size(); i++) {
+                sb.append(out.get(i)).append('\n');
+                if (sb.length() > 6000) {
+                    sb.append("……（结果过长已截断）");
+                    break;
+                }
+            }
+            return sb.length() == 0 ? "没有匹配的日志内容" : sb.toString();
+        } catch (Exception e) {
+            return "读取日志失败：" + (e.getMessage() == null ? e.toString() : e.getMessage());
+        }
+    }
+
+    /** 游戏日志可能是 GBK 或 UTF-8：优先按 UTF-8 解，出现乱码再退回 GBK。 */
+    private static String decodeLog(byte[] bytes) {
+        String utf8 = new String(bytes, StandardCharsets.UTF_8);
+        if (!utf8.contains("\uFFFD")) {
+            return utf8;
+        }
+        return new String(bytes, Charset.forName("GBK"));
     }
 
     private void sendStatus(ServerPlayer player, String text) {

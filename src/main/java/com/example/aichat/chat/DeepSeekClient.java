@@ -269,6 +269,18 @@ public class DeepSeekClient {
                         } catch (Exception e) {
                             result = "lookup_recipe 参数错误：需要 item（物品ID）。示例：{\"item\":\"minecraft:stone\"}";
                         }
+                    } else if ("read_log".equals(toolName)) {
+                        try {
+                            JsonObject la = JsonParser.parseString(arguments).getAsJsonObject();
+                            String source = str(la, "source");
+                            String pattern = str(la, "pattern");
+                            int lines = la.has("lines") && !la.get("lines").isJsonNull() ? la.get("lines").getAsInt() : 50;
+                            result = inspect == null
+                                    ? "没有可用的读取工具"
+                                    : inspect.readLog(source, pattern, lines);
+                        } catch (Exception e) {
+                            result = "read_log 参数错误：source 可选 commands/game（默认 commands）；pattern 可选过滤关键词；lines 可选行数（默认 50，最大 200）。示例：{\"pattern\":\"clear\",\"lines\":100}";
+                        }
                     } else if ("pixel_plan".equals(toolName)) {
                         try {
                             PlanArgs p = parsePlanArgs(arguments);
@@ -778,6 +790,37 @@ public class DeepSeekClient {
                         + "玩家问“这个怎么做/有什么用/能不能合成”时用；item 填物品ID（可先用 lookup_item 查准确 ID）。");
         JsonObject lrParams = new JsonObject();
         lrParams.addProperty("type", "object");
+        JsonObject rl = new JsonObject();
+        rl.addProperty("type", "function");
+        rl.addProperty("name", "read_log");
+        rl.addProperty("description",
+                "读取服务器日志用于排查问题：commands=指令日志（记录所有玩家/AI 执行过的指令，含 /clear，谁在什么时候敲了什么一目了然）；game=游戏日志尾部。"
+                + "玩家问“谁干了什么/背包被谁清了/指令谁执行的”时先查 commands；pattern 可选按关键词过滤，lines 可选返回行数。");
+        JsonObject rlParams = new JsonObject();
+        rlParams.addProperty("type", "object");
+        JsonObject rlProps = new JsonObject();
+        JsonObject rlSource = new JsonObject();
+        rlSource.addProperty("type", "string");
+        JsonArray rlSrcEnum = new JsonArray();
+        rlSrcEnum.add("commands");
+        rlSrcEnum.add("game");
+        rlSource.add("enum", rlSrcEnum);
+        rlSource.addProperty("description", "commands（默认，指令日志）/ game（游戏日志尾部）");
+        rlProps.add("source", rlSource);
+        JsonObject rlPattern = new JsonObject();
+        rlPattern.addProperty("type", "string");
+        rlPattern.addProperty("description", "过滤关键词，如 clear / 玩家名；不填返回最近的行");
+        rlProps.add("pattern", rlPattern);
+        JsonObject rlLines = new JsonObject();
+        rlLines.addProperty("type", "integer");
+        rlLines.addProperty("description", "返回行数（默认 50，最大 200）");
+        rlProps.add("lines", rlLines);
+        rlParams.add("properties", rlProps);
+        JsonArray rlRequired = new JsonArray();
+        rlParams.add("required", rlRequired);
+        rl.add("parameters", rlParams);
+        rl.addProperty("strict", false);
+        tools.add(rl);
         JsonObject lrProps = new JsonObject();
         JsonObject lrItem = new JsonObject();
         lrItem.addProperty("type", "string");

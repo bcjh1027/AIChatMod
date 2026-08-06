@@ -11,4 +11,7 @@ public interface InspectTools {
 
     /** 查询任意物品的合成配方和用途（扫服务端配方库，等价于 JEI 的配方/用途）。 */
     String lookupRecipe(String item);
+
+    /** 读取指令日志（记录所有玩家/AI 执行的指令）或游戏日志尾部；pattern 可选过滤关键词，lines 可选行数。 */
+    String readLog(String source, String pattern, int lines);
 }
